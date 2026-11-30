@@ -67,6 +67,20 @@ re-export; a product must not pin that crate itself.
 commit requires another frame. Expensive preparation, filesystem work, and
 complete queue drains never belong there.
 
+## Desktop Presence
+
+The optional `Tray` owns registration and emits requests; it neither hides
+the host window nor exits the process. The application supplies its
+`ProductIdentity`, imagery, and labels, holds the registration, and relays
+requests to its native host hooks through `NativeWake`. Close-to-tray policy
+must consult current tray availability as well as host concealment support.
+Dropping the registration retires the native entry and its event source.
+
+On X11, XEmbed preserves primary activation that AppIndicator does not
+report. The event worker blocks on X11 and a shutdown socket; XFixes
+ownership notifications trigger docking without periodic polling. A
+registered handle is not evidence that a tray manager embedded its icon.
+
 ## Crash Recovery
 
 A product enrolls by setting `NativeApp::CRASH_REPORTS`; the capsule lives at

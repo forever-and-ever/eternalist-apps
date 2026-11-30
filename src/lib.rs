@@ -37,6 +37,8 @@ mod modal;
 pub mod panel_navigation;
 mod product;
 pub mod settings;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub mod tray;
 pub mod witness;
 
 #[cfg(not(target_family = "wasm"))]
@@ -49,6 +51,8 @@ mod paths;
 pub mod persistence;
 #[cfg(not(target_family = "wasm"))]
 pub mod responsiveness;
+#[cfg(target_os = "linux")]
+mod x11_render;
 
 pub use application_header::{ApplicationHeader, ApplicationHeaderResponse};
 pub use cabinet::{

@@ -38,6 +38,8 @@ still-local implementation metaphors remain with their applications.
   progressing without using animation as the work's clock.
 - **Native Wake**: a cross-thread native event-loop signal. It may request a
   policy-governed frame but is not itself an egui repaint request.
+- **Tray**: optional desktop presence separate from the host window. A tray
+  entry can request reveal or quit; the application owns both consequences.
 - **Settled Scribe**: the sequenced background-write boundary for a latest-wins
   durable projection after a finite settlement interval.
 
