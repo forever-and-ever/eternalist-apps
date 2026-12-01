@@ -102,24 +102,6 @@ ephemeral address rather than displacing another process.
 target directory. It requires WebGPU rather than silently falling back to a
 software canvas.
 
-For a persistent fixed address, install the repository-aware systemd user
-service:
-
-```sh
-scripts/atelier-service install        # http://127.0.0.1:4174
-scripts/atelier-service install 8080   # choose another fixed port
-```
-
-The installer builds once, writes
-`$XDG_CONFIG_HOME/systemd/user/eternalist-apps-atelier.service` (falling back
-to `~/.config/systemd/user`), and enables it for the user session. The bundle
-remains rebuildable Cargo target output; every later
-`scripts/web-atelier build` or `scripts/check` replaces it atomically and
-becomes visible on browser refresh without restarting the service. A fixed-port
-collision fails instead of silently changing the address. Inspect or remove the
-integration with `scripts/atelier-service status` and
-`scripts/atelier-service uninstall`.
-
 ## Adoption
 
 Use the bundled `eternalist-apps` bootstrap skill for a fresh application or a

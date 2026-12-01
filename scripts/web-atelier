@@ -2,28 +2,26 @@
 set -eu
 
 usage() {
-    printf 'usage: scripts/web-atelier [build|check|serve [PORT]|serve-built [PORT]]\n' >&2
+    printf 'usage: scripts/web-atelier [build|check|serve [PORT]]\n' >&2
 }
 
 action=${1:-serve}
 case "$action" in
     build|check) [ "$#" -eq 1 ] || { usage; exit 2; } ;;
-    serve|serve-built) [ "$#" -le 2 ] || { usage; exit 2; } ;;
+    serve) [ "$#" -le 2 ] || { usage; exit 2; } ;;
     *) usage; exit 2 ;;
 esac
 
-case "$action" in
-    serve|serve-built)
-        port=${2:-${PORT:-4174}}
-        case "$port" in
-            ''|*[!0-9]*) printf 'invalid port: %s\n' "$port" >&2; exit 2 ;;
-        esac
-        if [ "$port" -gt 65535 ] || { [ "$action" = serve-built ] && [ "$port" -eq 0 ]; }; then
-            printf 'invalid port: %s\n' "$port" >&2
-            exit 2
-        fi
-        ;;
-esac
+if [ "$action" = serve ]; then
+    port=${2:-${PORT:-4174}}
+    case "$port" in
+        ''|*[!0-9]*) printf 'invalid port: %s\n' "$port" >&2; exit 2 ;;
+    esac
+    if [ "$port" -gt 65535 ]; then
+        printf 'invalid port: %s\n' "$port" >&2
+        exit 2
+    fi
+fi
 
 target=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 out="$target/web-atelier"
@@ -34,6 +32,7 @@ verify_bundle() {
     test -s "$bundle/index.html"
     test -s "$bundle/atelier.svg"
     test -s "$bundle/boot.js"
+    test -s "$bundle/provenance"
     test -s "$bundle/eternalist.js"
     test -s "$bundle/eternalist_bg.wasm"
     grep -Fq 'href="./atelier.svg"' "$bundle/index.html"
@@ -44,75 +43,62 @@ verify_bundle() {
     grep -Fq 'wasm.__wbindgen_start();' "$bundle/eternalist.js"
 }
 
-if [ "$action" != serve-built ]; then
-    if [ "$action" = check ]; then
-        cargo clippy \
-            --target wasm32-unknown-unknown \
-            --example atelier \
-            --locked \
-            -- \
-            -D warnings
-    fi
-    cargo build --release --target wasm32-unknown-unknown --example atelier
-
-    stage=$(mktemp -d "$target/.web-atelier.XXXXXXXX")
-    previous="$target/.web-atelier.previous"
-    cleanup() {
-        rm -rf "$stage"
-        if [ ! -e "$out" ] && [ -e "$previous" ]; then
-            mv "$previous" "$out"
-        fi
-    }
-    trap cleanup EXIT HUP INT TERM
-
-    wasm-bindgen \
-        --target web \
-        --no-typescript \
-        --remove-name-section \
-        --remove-producers-section \
-        --out-dir "$stage" \
-        --out-name eternalist \
-        "$wasm"
-    install -Dm644 web/atelier.html "$stage/index.html"
-    install -Dm644 web/atelier.svg "$stage/atelier.svg"
-    install -Dm644 web/atelier-boot.js "$stage/boot.js"
-    verify_bundle "$stage"
-
-    rm -rf "$previous"
-    if [ -e "$out" ]; then
-        mv "$out" "$previous"
-    fi
-    mv "$stage" "$out"
-    rm -rf "$previous"
-    trap - EXIT HUP INT TERM
-else
-    if [ ! -d "$out" ]; then
-        printf 'no built atelier at %s; run scripts/web-atelier build first\n' "$out" >&2
-        exit 1
-    fi
-    verify_bundle "$out"
+if [ "$action" = check ]; then
+    cargo clippy \
+        --target wasm32-unknown-unknown \
+        --example atelier \
+        --locked \
+        -- \
+        -D warnings
 fi
+cargo build --release --target wasm32-unknown-unknown --example atelier
+
+stage=$(mktemp -d "$target/.web-atelier.XXXXXXXX")
+previous="$target/.web-atelier.previous"
+cleanup() {
+    rm -rf "$stage"
+    if [ ! -e "$out" ] && [ -e "$previous" ]; then
+        mv "$previous" "$out"
+    fi
+}
+trap cleanup EXIT HUP INT TERM
+
+wasm-bindgen \
+    --target web \
+    --no-typescript \
+    --remove-name-section \
+    --remove-producers-section \
+    --out-dir "$stage" \
+    --out-name eternalist \
+    "$wasm"
+install -Dm644 web/atelier.html "$stage/index.html"
+install -Dm644 web/atelier.svg "$stage/atelier.svg"
+install -Dm644 web/atelier-boot.js "$stage/boot.js"
+# The bundle states the commit it was built from, and whether the checkout
+# then held uncommitted work.
+if [ -z "$(git status --porcelain)" ]; then tree=clean; else tree=dirty; fi
+printf '%s %s\n' "$(git rev-parse HEAD)" "$tree" >"$stage/provenance"
+verify_bundle "$stage"
+
+rm -rf "$previous"
+if [ -e "$out" ]; then
+    mv "$out" "$previous"
+fi
+mv "$stage" "$out"
+rm -rf "$previous"
+trap - EXIT HUP INT TERM
 
 printf 'Eternalist WebGPU atelier: %s\n' "$out"
 
-case "$action" in
-    serve|serve-built)
-        if [ "$action" = serve-built ]; then
-            bind_policy=fixed
-        else
-            bind_policy=elastic
-        fi
-        exec python3 - "$out" "$port" "$bind_policy" <<'PY'
+[ "$action" = serve ] || exit 0
+exec python3 - "$out" "$port" <<'PY'
 import errno
-import os
-import socket
 import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-root, raw_port, bind_policy = sys.argv[1:]
+root, requested = sys.argv[1], int(sys.argv[2])
 host = "127.0.0.1"
-requested = int(raw_port)
 
 
 class AtelierHandler(SimpleHTTPRequestHandler):
@@ -122,36 +108,15 @@ class AtelierHandler(SimpleHTTPRequestHandler):
 
 
 handler = partial(AtelierHandler, directory=root)
-
-
-def notify_ready(url):
-    address = os.environ.get("NOTIFY_SOCKET")
-    if not address:
-        return
-    if address.startswith("@"):
-        address = "\0" + address[1:]
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
-        notifier.connect(address)
-        notifier.sendall(f"READY=1\nSTATUS=Serving {url}".encode())
-
-
 try:
     server = ThreadingHTTPServer((host, requested), handler)
 except OSError as error:
     if error.errno != errno.EADDRINUSE:
         raise
-    if bind_policy == "fixed":
-        print(f"Fixed atelier port {requested} is occupied.", file=sys.stderr, flush=True)
-        raise SystemExit(98) from None
     server = ThreadingHTTPServer((host, 0), handler)
-    print(
-        f"Port {requested} is occupied; selected {server.server_address[1]}.",
-        flush=True,
-    )
+    print(f"Port {requested} is occupied; selected {server.server_address[1]}.", flush=True)
 
-url = f"http://{host}:{server.server_address[1]}"
-notify_ready(url)
-print(f"Serving {url}", flush=True)
+print(f"Serving http://{host}:{server.server_address[1]}", flush=True)
 try:
     server.serve_forever()
 except KeyboardInterrupt:
@@ -159,5 +124,3 @@ except KeyboardInterrupt:
 finally:
     server.server_close()
 PY
-        ;;
-esac
