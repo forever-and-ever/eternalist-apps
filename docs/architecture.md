@@ -223,8 +223,10 @@ modal restores its prior focus target
 when that target remains available. While open, the guide owns wheel input as
 well as pointer and keyboard interaction: `take_shortcuts` quarantines wheel
 motion before application layout and `show` returns it only to the guide's
-scroll surface. Universal keyboard and guide groups are automatic. Every
-target-specific gesture group is application-owned, written in product
+scroll surface. The keyboard group is automatic. Declare `GuideSurfaces`
+when the application omits the Help actuator or settings sheet; the guide
+advertises both by default. Every target-specific gesture group is
+application-owned, written in product
 vocabulary, and supplied only where its target exists. Low-level physical
 control classes never export inheritable help groups.
 

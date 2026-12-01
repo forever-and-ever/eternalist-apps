@@ -61,19 +61,46 @@ const KEYBOARD_GESTURES: [GuideGesture; 4] = [
         &UNWIND,
     ),
 ];
-const APPLICATION_GESTURES: [GuideGesture; 2] = [
-    GuideGesture::new(
-        "Toggle this guide",
-        "Opens from application chrome or the keyboard.",
-        &HELP_SHORTCUTS,
-    ),
-    GuideGesture::new(
-        "Open settings",
-        "Opens the central application configuration.",
-        &SETTINGS_SHORTCUTS,
-    ),
-];
-const APPLICATION_GROUP: GuideGroup = GuideGroup::new("APPLICATION", &APPLICATION_GESTURES);
+const KEYBOARD_HELP: GuideGesture = GuideGesture::new(
+    "Toggle this guide",
+    "Opens with the keyboard.",
+    &HELP_SHORTCUTS,
+);
+const CHROME_HELP: GuideGesture = GuideGesture {
+    detail: "Opens from application chrome or the keyboard.",
+    ..KEYBOARD_HELP
+};
+const SETTINGS: GuideGesture = GuideGesture::new(
+    "Open settings",
+    "Opens the central application configuration.",
+    &SETTINGS_SHORTCUTS,
+);
+
+/// Optional application surfaces advertised by the command guide.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GuideSurfaces {
+    /// Neither a Help actuator nor a settings sheet.
+    KeyboardOnly,
+    /// A Help actuator, without a settings sheet.
+    HelpActuator,
+    /// A settings sheet, without a Help actuator.
+    SettingsSheet,
+    /// A Help actuator and a settings sheet.
+    #[default]
+    HelpAndSettings,
+}
+
+impl GuideSurfaces {
+    const fn group(self) -> GuideGroup {
+        let gestures: &'static [GuideGesture] = match self {
+            Self::KeyboardOnly => &[KEYBOARD_HELP],
+            Self::HelpActuator => &[CHROME_HELP],
+            Self::SettingsSheet => &[KEYBOARD_HELP, SETTINGS],
+            Self::HelpAndSettings => &[CHROME_HELP, SETTINGS],
+        };
+        GuideGroup::new("APPLICATION", gestures)
+    }
+}
 
 /// Baseline keyboard grammar rendered by every command guide.
 const KEYBOARD_GROUP: GuideGroup = GuideGroup::new("KEYBOARD NAVIGATION", &KEYBOARD_GESTURES);
@@ -193,9 +220,19 @@ enum GuidePage {
 pub struct CommandGuide {
     shell: ModalShell,
     page: GuidePage,
+    surfaces: GuideSurfaces,
 }
 
 impl CommandGuide {
+    /// Declare which optional surfaces the application provides.
+    ///
+    /// This changes guidance only. The default advertises both surfaces.
+    #[must_use]
+    pub const fn with_surfaces(mut self, surfaces: GuideSurfaces) -> Self {
+        self.surfaces = surfaces;
+        self
+    }
+
     /// Whether the modal guide is currently open.
     #[must_use]
     pub const fn is_open(&self) -> bool {
@@ -339,21 +376,16 @@ impl CommandGuide {
                     .min_scrolled_height(extent.height)
                     .max_height(extent.height)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match *page {
-                        _ if !keyboard => show_guide_groups(ui, application_groups),
-                        GuidePage::Context => {
-                            show_context(
-                                ui,
-                                canon,
-                                contexts,
-                                &scope_name,
-                                &status,
-                                application_groups,
-                            );
+                    .show(ui, |ui| {
+                        if keyboard {
+                            match *page {
+                                GuidePage::Context => {
+                                    show_context(ui, canon, contexts, &scope_name, &status);
+                                }
+                                GuidePage::All => show_all(ui, canon, &scope_name, &status),
+                            }
                         }
-                        GuidePage::All => {
-                            show_all(ui, canon, &scope_name, &status, application_groups);
-                        }
+                        show_guide_groups(ui, application_groups, self.surfaces);
                     });
                 witness::rect(
                     ui.ctx(),
@@ -400,7 +432,6 @@ fn show_context<'reason, C, S>(
     contexts: &[S],
     scope_name: &impl Fn(S) -> &'static str,
     status: &impl Fn(C) -> CommandStatus<'reason>,
-    application_groups: &[GuideGroup],
 ) where
     C: Copy + Debug + Eq + 'static,
     S: Copy + Debug + Eq + 'static,
@@ -427,7 +458,6 @@ fn show_context<'reason, C, S>(
             .filter(|spec| spec.scope() == CommandScope::Global),
         status,
     );
-    show_guide_groups(ui, application_groups);
 }
 
 fn show_all<'reason, C, S>(
@@ -435,7 +465,6 @@ fn show_all<'reason, C, S>(
     canon: &CommandCanon<C, S>,
     scope_name: &impl Fn(S) -> &'static str,
     status: &impl Fn(C) -> CommandStatus<'reason>,
-    application_groups: &[GuideGroup],
 ) where
     C: Copy + Debug + Eq + 'static,
     S: Copy + Debug + Eq + 'static,
@@ -471,7 +500,6 @@ fn show_all<'reason, C, S>(
             status,
         );
     }
-    show_guide_groups(ui, application_groups);
 }
 
 fn show_command_group<'reason, 'spec, C, S>(
@@ -519,12 +547,16 @@ fn show_command_group<'reason, 'spec, C, S>(
     ui.add_space(GUIDE_GROUP_SPACING);
 }
 
-fn show_guide_groups(ui: &mut egui::Ui, application_groups: &[GuideGroup]) {
+fn show_guide_groups(
+    ui: &mut egui::Ui,
+    application_groups: &[GuideGroup],
+    surfaces: GuideSurfaces,
+) {
     show_gesture_group(ui, KEYBOARD_GROUP);
     for group in application_groups {
         show_gesture_group(ui, *group);
     }
-    show_gesture_group(ui, APPLICATION_GROUP);
+    show_gesture_group(ui, surfaces.group());
 }
 
 fn show_gesture_group(ui: &mut egui::Ui, group: GuideGroup) {
