@@ -5,10 +5,16 @@
 //! `platform` module selected by target; everything the application observes
 //! is expressed through [`Capabilities`], never through an operating system.
 
+#[cfg(target_os = "linux")]
+mod activation;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod instance;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use instance::{Admission, LaunchActivation};
 
 #[cfg(target_os = "android")]
 use android as platform;
@@ -156,6 +162,20 @@ pub trait NativeApp {
     const RELEASE: &'static str;
     /// Initial top-level window identity and geometry.
     const WINDOW: WindowSpec;
+    /// On desktop, admit one GUI writer per product state directory and
+    /// reveal its window on a subsequent launch. Use [`run_with`] to defer
+    /// construction until after admission. Android takes the state lock without an activation channel.
+    const SINGLE_INSTANCE: bool = false;
+
+    /// The file whose kernel lease guards this product's state.
+    ///
+    /// Override only when the state directory itself is renamed during
+    /// startup. All launches for one state domain must choose the same file,
+    /// outside any directory that can be renamed while it is locked.
+    #[must_use]
+    fn instance_lock_path(paths: &crate::ApplicationPaths) -> std::path::PathBuf {
+        crate::StateLock::path(&paths.state)
+    }
     /// Main-thread frame-work obligation checked by the host instrumentation.
     const RESPONSIVENESS: ResponsivenessSpec = ResponsivenessSpec::interactive();
     /// Whether the product enrolls in local crash recovery and explicit report
@@ -305,9 +325,11 @@ pub trait NativeApp {
     fn observe(&self, text_edit_focused: bool) -> Self::Observation;
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Spark {
     Wake,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    Activate(instance::Request),
     RepaintAfter(Duration),
     ForegroundRepaintAfter(Duration),
 }
@@ -563,9 +585,7 @@ impl RepaintGovernor {
 /// Returns the first event-loop, window, GPU, rendering, tracing, or witness
 /// failure. The host does not continue after a corrupt frame path.
 pub fn run<A: NativeApp>(ingress: Ingress, ctx: egui::Context, app: A) -> Result<()> {
-    ingress.capabilities().install(&ctx);
-    let crash_reports = CrashReports::arm(A::crash_reports(&ingress)?, &ctx);
-    run_armed(ingress, ctx, app, crash_reports)
+    run_with(ingress, ctx, |_, _| Ok(app))
 }
 
 /// Construct and run one native application inside the recoverable panic boundary.
@@ -583,10 +603,37 @@ where
     A: NativeApp,
     F: FnOnce(&egui::Context, &Ingress) -> Result<A>,
 {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let admission = if A::SINGLE_INSTANCE {
+        match instance::admit(A::PRODUCT, &ingress, A::instance_lock_path)? {
+            Admission::Primary(primary) => Some(primary),
+            Admission::Forwarded => return Ok(()),
+        }
+    } else {
+        None
+    };
+    #[cfg(target_os = "android")]
+    let _instance =
+        if A::SINGLE_INSTANCE {
+            let paths = crate::ApplicationPaths::claim_from(A::PRODUCT, &ingress)?;
+            let path = A::instance_lock_path(&paths);
+            Some(crate::StateLock::try_claim(&path)?.map_err(|_| {
+                anyhow::anyhow!("another process already owns the application state")
+            })?)
+        } else {
+            None
+        };
     ingress.capabilities().install(&ctx);
     let crash_reports = CrashReports::arm(A::crash_reports(&ingress)?, &ctx);
     let app = build(&ctx, &ingress)?;
-    run_armed(ingress, ctx, app, crash_reports)
+    run_armed(
+        ingress,
+        ctx,
+        app,
+        crash_reports,
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        admission,
+    )
 }
 
 fn run_armed<A: NativeApp>(
@@ -594,6 +641,9 @@ fn run_armed<A: NativeApp>(
     ctx: egui::Context,
     app: A,
     crash_reports: CrashReports,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))] admission: Option<
+        instance::Primary,
+    >,
 ) -> Result<()> {
     let capabilities = ingress.capabilities();
     let event_loop = platform::event_loop(ingress)?;
@@ -603,6 +653,10 @@ fn run_armed<A: NativeApp>(
     let wake = NativeWake::from_context(&ctx);
     let proxy = event_loop.create_proxy();
     wake.arm(proxy.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let _listener = admission
+        .map(|primary| primary.listen(wake.clone()))
+        .transpose()?;
     arm_repaints(&ctx, Arc::clone(&alarm), governor.clone(), proxy);
     #[cfg(feature = "egui-test")]
     let witness: Option<egui_tester_witness::Publisher<A::Observation>> =
@@ -1053,7 +1107,11 @@ impl<A: NativeApp> Shell<A> {
         }
     }
 
-    fn reveal(&mut self) {
+    fn reveal(
+        &mut self,
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        activation: Option<&LaunchActivation>,
+    ) {
         self.window_standing
             .concealments
             .set(Concealment::Hidden, false);
@@ -1076,6 +1134,19 @@ impl<A: NativeApp> Shell<A> {
             }
             rig.window.set_visible(true);
             rig.window.set_minimized(false);
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            if let Some(activation) = activation {
+                #[cfg(target_os = "linux")]
+                rig.activation.present(&rig.window, activation);
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = activation;
+                    rig.window.focus_window();
+                }
+            } else {
+                rig.window.focus_window();
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             rig.window.focus_window();
         }
         self.reconcile_presentation();
@@ -1177,8 +1248,20 @@ impl<A: NativeApp> ApplicationHandler<Spark> for Shell<A> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Spark) {
-        if self.app.take_reveal_request() {
-            self.reveal();
+        let reveal = self.app.take_reveal_request();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let activation = if let Spark::Activate(request) = &event {
+            Some(&request.activation)
+        } else {
+            None
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let reveal = reveal || activation.is_some();
+        if reveal {
+            self.reveal(
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                activation,
+            );
         } else {
             self.reconcile_presentation();
         }
@@ -1199,7 +1282,13 @@ impl<A: NativeApp> ApplicationHandler<Spark> for Shell<A> {
                     RepaintOrigin::ForegroundExternal,
                 ),
                 Spark::Wake => {}
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                Spark::Activate(_) => {}
             }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Spark::Activate(request) = event {
+            let _ = request.acknowledged.send(());
         }
         self.tend_alarm();
         self.tend_service(event_loop);
@@ -1347,6 +1436,8 @@ struct Gpu {
 
 /// The window, its input translation, and the surface bound to it.
 struct Rig {
+    #[cfg(target_os = "linux")]
+    activation: activation::Target,
     window: Arc<Window>,
     input: egui_winit::State,
     #[cfg(target_os = "linux")]
@@ -1472,6 +1563,8 @@ impl Rig {
                 .create_window(attributes)
                 .context("create window")?,
         );
+        #[cfg(target_os = "linux")]
+        let activation = activation::Target::bind(&window, A::SINGLE_INSTANCE);
         let input = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
@@ -1503,6 +1596,8 @@ impl Rig {
             raised.resize_water(config.width, config.height);
             *gpu = Some(raised);
             return Ok(Self {
+                #[cfg(target_os = "linux")]
+                activation,
                 window,
                 input,
                 #[cfg(target_os = "linux")]
@@ -1518,6 +1613,8 @@ impl Rig {
         let config = Self::configure(&window, &surface, gpu)?;
         gpu.resize_water(config.width, config.height);
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            activation,
             window,
             input,
             #[cfg(target_os = "linux")]

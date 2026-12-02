@@ -53,6 +53,16 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 ureq = { version = "3.4.0", default-features = false, features = ["native-tls"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies.tokio]
+version = "1.54.1"
+default-features = false
+features = ["io-util", "macros", "net", "rt", "sync", "time"]
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies.rustix]
+version = "1.1.6"
+default-features = false
+features = ["process", "std"]
+
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.24.2", default-features = false }
 
@@ -74,6 +84,8 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 png = "0.18.1"
 nix = { version = "0.31.3", default-features = false, features = ["poll"] }
+wayland-client = { version = "0.31.15", default-features = false, features = ["system"] }
+wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging"] }
 x11rb = { version = "0.14.0", default-features = false, features = ["randr", "render", "xfixes"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -86,6 +98,8 @@ egui-wgpu = { version = "=0.36.1", default-features = false, features = ["macos-
 wgpu = { version = "30.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+getrandom = { version = "0.4.3", features = ["std"] }
+windows-sys = { version = "0.61.2", features = ["Win32_System_Pipes", "Win32_UI_WindowsAndMessaging"] }
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "std", "wgsl"] }
 

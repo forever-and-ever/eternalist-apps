@@ -81,6 +81,24 @@ report. The event worker blocks on X11 and a shutdown socket; XFixes
 ownership notifications trigger docking without periodic polling. A
 registered handle is not evidence that a tray manager embedded its icon.
 
+### Single-Instance Launch
+
+A product elects single-instance admission with `NativeApp::SINGLE_INSTANCE`.
+Use `run_with` so only the admitted launch constructs the application.
+The host takes a `StateLock` on `instance.lock` in the resolved state directory.
+It never unlinks that file. A product that migrates by renaming its state root
+may override `instance_lock_path` with a stable file outside the renamed tree.
+An independent command-line writer can use the same default lease without
+participating in activation. Android takes the lease without a listener.
+
+On desktop, the owner publishes a local activation address inside the lock
+file (adjacent on Windows, where the byte-range lock forbids a contender's
+reads). Separate state directories admit separate owners. A contender allows
+two seconds for endpoint publication and a reply. It exits successfully only
+after the window's event loop handles the same reveal path used by the tray.
+The launcher passes any desktop activation token, but compositor policy still
+decides focus. No rival is created on timeout.
+
 ## Crash Recovery
 
 A product enrolls by setting `NativeApp::CRASH_REPORTS`; the capsule lives at

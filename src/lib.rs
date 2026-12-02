@@ -51,6 +51,8 @@ mod paths;
 pub mod persistence;
 #[cfg(not(target_family = "wasm"))]
 pub mod responsiveness;
+#[cfg(not(target_family = "wasm"))]
+mod state_lock;
 #[cfg(target_os = "linux")]
 mod x11_render;
 
@@ -88,3 +90,5 @@ pub use paths::ApplicationPaths;
 pub use persistence::{ScribeOutcome, SettledScribe};
 #[cfg(not(target_family = "wasm"))]
 pub use responsiveness::TraceGuard;
+#[cfg(not(target_family = "wasm"))]
+pub use state_lock::StateLock;

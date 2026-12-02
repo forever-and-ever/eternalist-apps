@@ -74,6 +74,12 @@ to the user. Verify both domain-quiescent rest and each elected background
 service under load; “the application is not idle” is not an explanation for a
 busy loop.
 
+The optional desktop instance listener blocks on local IPC or retirement. It
+reads one bounded request at a time and uses `NativeWake` to send it to the
+event loop. It retains at most one request awaiting that loop's reply.
+Retirement cancels its wait, joins the listener, and only then releases the
+state lock.
+
 `SettledScribe` is the standard durable-write boundary: mutations restart one
 settlement clock, matured snapshots enter a latest-wins background mailbox,
 explicit save actions may submit immediately without waiting, outcomes carry
