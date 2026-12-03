@@ -37,6 +37,7 @@ pub fn run(app: impl Exhibit + 'static) -> Result<()> {
     let alarm = Alarm::default();
     let proxy = event_loop.create_proxy();
     arm_repaints(&ctx, Arc::clone(&alarm), proxy.clone());
+    heed_summons(&ctx);
     let atelier = Atelier {
         ctx,
         exhibit: app,
@@ -49,6 +50,34 @@ pub fn run(app: impl Exhibit + 'static) -> Result<()> {
     };
     event_loop.spawn_app(atelier);
     Ok(())
+}
+
+/// Take the fragment of the page's location as a summons, now and whenever
+/// it changes.
+fn heed_summons(ctx: &egui::Context) {
+    use wasm_bindgen::{JsCast as _, closure::Closure};
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let read = move || {
+        location
+            .hash()
+            .ok()
+            .map(|hash| hash.trim_start_matches('#').to_owned())
+            .filter(|address| !address.is_empty())
+    };
+    super::SUMMONS.set(read());
+    let ctx = ctx.clone();
+    let heard = Closure::<dyn FnMut()>::new(move || {
+        super::SUMMONS.set(read());
+        ctx.request_repaint();
+    });
+    let _listening =
+        window.add_event_listener_with_callback("hashchange", heard.as_ref().unchecked_ref());
+    // The listener lives as long as the page that holds it.
+    heard.forget();
 }
 
 fn arm_repaints(ctx: &egui::Context, alarm: Alarm, proxy: EventLoopProxy<Spark>) {

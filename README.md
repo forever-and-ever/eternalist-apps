@@ -81,8 +81,12 @@ renderer-neutral surface or production endpoint.
 
 ## Visual Atelier
 
-The tabbed atelier is the living visual contract for `Inspector`, `LivingWait`,
-`Cabinet`, `SettingsSheet`, and the command/help/panel-navigation assembly. Its
+The atelier is the living visual contract for `Inspector`, `LivingWait`,
+`Cabinet`, `SettingsSheet`, and the command/help/panel-navigation assembly: one
+exhibit apiece, which the line's Atelier stands on its page
+`elements/surfaces`. Sent to an exhibit's address, natively as its first
+argument and on the web as the fragment of its location, the atelier shows
+that exhibit alone; sent nowhere, it carries its own tab strip. Its
 native path is a thin `NativeApp` over the public `run` host.
 The browser build executes the same egui composition over Poolrooms' direct
 water render graph through an example-local host; no web host is exported.

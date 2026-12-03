@@ -46,6 +46,11 @@ pub fn run(exhibit: impl Exhibit + 'static) -> Result<()> {
     let trace = TraceGuard::arm()?;
     let ctx = egui::Context::default();
     chrome::install(&ctx);
+    super::SUMMONS.set(
+        std::env::args()
+            .skip(1)
+            .find(|argument| !argument.starts_with("--")),
+    );
     let result = eternalist_apps::run(
         eternalist_apps::Ingress::Desktop,
         ctx,

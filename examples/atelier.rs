@@ -103,8 +103,87 @@ impl Page {
     }
 }
 
+/// Where the line's Atelier stands this bundle's exhibits, the public item
+/// each shows, and the same as the ledger its shell reads: a row apiece,
+/// `domain/page/exhibit`, a tab, and the subject. Each subject is imported as
+/// a product would have to import it.
+macro_rules! exhibits {
+    ($page:literal { $($variant:ident $name:literal [$($subject:ident)::+],)+ }) => {
+        impl Page {
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+
+        #[allow(
+            unused_imports,
+            reason = "each import is the proof that a product can make it"
+        )]
+        const _: () = {
+            $(use eternalist_apps::$($subject)::+ as _;)+
+        };
+
+        const PAGE: &str = $page;
+        const LEDGER: &str = concat!($(
+            $page, "/", $name, "	eternalist_apps", $("::", stringify!($subject)),+, "
+",
+        )+);
+    };
+}
+
+exhibits! {
+    "elements/surfaces" {
+        Inspector "inspector" [Inspector],
+        LivingWait "living-wait" [LivingWait],
+        Cabinet "cabinet" [cabinet::Cabinet],
+        Commands "commands" [commands::CommandCanon],
+        Settings "settings" [settings::SettingsSheet],
+    }
+}
+
+/// The ledger as a custom section of the web bundle, where the line's
+/// Atelier reads it.
+#[cfg(target_arch = "wasm32")]
+mod section {
+    const fn bytes<const N: usize>(text: &str) -> [u8; N] {
+        let mut bytes = [0; N];
+        let mut index = 0;
+        while index < N {
+            bytes[index] = text.as_bytes()[index];
+            index += 1;
+        }
+        bytes
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "a custom section is bytes the page never loads or runs"
+    )]
+    #[unsafe(link_section = "atelier-ledger")]
+    #[used]
+    static LEDGER: [u8; super::LEDGER.len()] = bytes(super::LEDGER);
+}
+
+impl Page {
+    /// The exhibit a summons names: `elements/surfaces`, then its name after
+    /// either a slash or the hash a full address writes. The page alone is
+    /// its first exhibit.
+    fn summoned(summons: &str) -> Option<Self> {
+        let exhibit = summons.trim_start_matches('/').strip_prefix(PAGE)?;
+        let name = exhibit.trim_start_matches(['/', '#']);
+        if name.is_empty() {
+            return Some(Self::ALL[0]);
+        }
+        Self::ALL.into_iter().find(|page| page.name() == name)
+    }
+}
+
 struct Atelier {
     page: Page,
+    /// Whether the atelier navigates itself: it does until it is sent somewhere.
+    strip: bool,
     inspector: InspectorExhibit,
     waiting: WaitingExhibit,
     cabinet: CabinetExhibit,
@@ -116,6 +195,7 @@ impl Default for Atelier {
     fn default() -> Self {
         Self {
             page: Page::Inspector,
+            strip: true,
             inspector: InspectorExhibit::default(),
             waiting: WaitingExhibit::default(),
             cabinet: CabinetExhibit::default(),
@@ -141,7 +221,13 @@ impl Exhibit for Atelier {
     type Observation = AtelierObservation;
 
     fn ui(&mut self, ui: &mut egui::Ui, water: &mut Surface) {
-        self.tabs(ui);
+        if let Some(page) = support::summons().as_deref().and_then(Page::summoned) {
+            self.page = page;
+            self.strip = false;
+        }
+        if self.strip {
+            self.tabs(ui);
+        }
         match self.page {
             Page::Inspector => self.inspector.show(ui, water),
             Page::LivingWait => self.waiting.show(ui, water),
@@ -1396,6 +1482,13 @@ fn main() -> Result<()> {
             page: Page::Settings,
             ..Atelier::default()
         }));
+    }
+    // Natively the ledger is asked for by name; on the web the line's Atelier
+    // reads it out of the bundle.
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().nth(1).as_deref() == Some("--ledger") {
+        print!("{LEDGER}");
+        return Ok(());
     }
     support::run(Atelier::default())
 }
