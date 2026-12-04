@@ -30,7 +30,6 @@ use egui_wgpu::{
 #[cfg(feature = "egui-test")]
 use serde::Serialize;
 use std::{
-    cell::Cell,
     fmt,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -445,9 +444,22 @@ type Alarm = Arc<Mutex<Option<Instant>>>;
 // A Context is shared with workers, so origin must be thread-local: a worker
 // repaint concurrent with UI rendering is external, while egui's own callback
 // on the event-loop thread is part of the frame that caused it.
-thread_local! {
-    static IN_FRAME: Cell<bool> = const { Cell::new(false) };
+mod frame_origin {
+    #![cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "Android's emulated thread locals expand the macro so that Clippy misreads \
+                      this already-const initializer"
+        )
+    )]
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static IN_FRAME: Cell<bool> = const { Cell::new(false) };
+    }
 }
+use frame_origin::IN_FRAME;
 
 struct FrameScope;
 
