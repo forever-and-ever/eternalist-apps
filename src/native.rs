@@ -975,6 +975,8 @@ impl<A: NativeApp> Shell<A> {
         }
         let mut raw_input = main_phase!("frame.input", rig.input.take_egui_input(&rig.window));
         raw_input.safe_area_insets = safe_area.insets;
+        #[cfg(target_os = "android")]
+        platform::back_as_escape(&mut raw_input);
         let mut output = main_phase!(
             "frame.ui",
             self.ctx.run_ui(raw_input, |root| {

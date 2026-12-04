@@ -224,3 +224,17 @@ fn system_bar_insets(android: &AndroidApp) -> jni::errors::Result<Option<InsetsP
         Ok(Some(system))
     })
 }
+
+/// Android's Back unwinds the topmost layer, as Escape does on a keyboard; the host presents
+/// it to the application as Escape.
+pub fn back_as_escape(input: &mut egui::RawInput) {
+    for event in &mut input.events {
+        if let egui::Event::Key {
+            key: key @ egui::Key::BrowserBack,
+            ..
+        } = event
+        {
+            *key = egui::Key::Escape;
+        }
+    }
+}
