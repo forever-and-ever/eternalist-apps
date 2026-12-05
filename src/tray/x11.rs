@@ -1,6 +1,6 @@
 // AppIndicator does not report primary activation. XEmbed lets the same tray
 // entry reveal the application.
-use super::{Signal, TrayImage, TraySpec};
+use super::{Signal, TrayFace, TraySpec};
 use crate::ProductIdentity;
 use crate::x11_render::{argb_bytes, argb32_format};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -9,6 +9,7 @@ use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
 use std::{
+    io::{ErrorKind, Read as _, Write as _},
     os::{fd::AsFd as _, unix::net::UnixStream},
     sync::{
         Arc,
@@ -23,7 +24,7 @@ use x11rb::{
     protocol::{
         Event,
         randr::ConnectionExt as _,
-        render::{ConnectionExt as _, CreatePictureAux, PictOp, Picture, Transform},
+        render::{ConnectionExt as _, CreatePictureAux, PictOp, Picture},
         xfixes::{ConnectionExt as _, SelectionEventMask},
         xproto::{
             Atom, AtomEnum, BackPixmap, ButtonPressEvent, Char2b, ClientMessageEvent,
@@ -97,14 +98,18 @@ struct Atoms {
 
 struct X11Tray {
     conn: RustConnection,
+    screen: usize,
     root: Window,
     root_width: u16,
     root_height: u16,
     icon: Window,
     menu: Window,
-    source_picture: Picture,
+    resting: TrayFace,
+    lit: Option<TrayFace>,
+    lamp: bool,
+    /// The face as fitted to the icon window, with the edge and lamp it was fitted for.
+    source: Option<(Picture, (u16, bool))>,
     icon_picture: Picture,
-    icon_size: [u16; 2],
     menu_width: u16,
     quit_label: Vec<u8>,
     menu_gc: Gcontext,
@@ -119,7 +124,8 @@ impl X11Tray {
     fn forge(
         TraySpec {
             product,
-            image,
+            resting,
+            lit,
             quit_label,
             ..
         }: TraySpec,
@@ -137,8 +143,7 @@ impl X11Tray {
         let icon = forge_icon(&conn, screen, product, intern(&conn, "_XEMBED_INFO")?)?;
         let (menu, menu_gc, menu_width, quit_label) =
             forge_menu(&conn, screen, product, quit_label)?;
-        let icon_size = [image.width, image.height];
-        let (source_picture, icon_picture) = forge_pictures(&conn, screen_number, icon, image)?;
+        let icon_picture = forge_target(&conn, screen_number, icon)?;
         // Subscribe before querying the current owner so an intervening
         // replacement cannot be lost before the worker reads its first event.
         conn.xfixes_query_version(2, 0)?
@@ -156,14 +161,17 @@ impl X11Tray {
 
         let mut tray = Self {
             conn,
+            screen: screen_number,
             root,
             root_width,
             root_height,
             icon,
             menu,
-            source_picture,
+            resting,
+            lit,
+            lamp: false,
+            source: None,
             icon_picture,
-            icon_size,
             menu_width,
             quit_label,
             menu_gc,
@@ -203,15 +211,31 @@ impl X11Tray {
                 Err(Errno::EINTR) => continue,
                 Err(error) => return Err(error).context("wait for tray events"),
             }
-            if descriptors[1]
-                .revents()
-                .is_some_and(|events| !events.is_empty())
-            {
-                return Ok(());
+            let roused = |descriptor: &PollFd<'_>, events: PollFlags| {
+                descriptor
+                    .revents()
+                    .is_some_and(|raised| raised.intersects(events))
+            };
+            let nudged = roused(&descriptors[1], PollFlags::all());
+            let severed = roused(
+                &descriptors[0],
+                PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+            );
+            if nudged {
+                // The owner writes each lamp state it asks for as a byte, of which the last
+                // stands, and hangs up to end the tray.
+                let mut bytes = [0; 64];
+                match (&*wake).read(&mut bytes) {
+                    Ok(0) => return Ok(()),
+                    Ok(read) => {
+                        self.lamp = bytes[read - 1] != 0;
+                        self.paint_icon()?;
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error).context("read the tray's wake"),
+                }
             }
-            if descriptors[0].revents().is_some_and(|events| {
-                events.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
-            }) {
+            if severed {
                 bail!("X11 tray connection closed");
             }
         }
@@ -403,38 +427,39 @@ impl X11Tray {
         Ok(())
     }
 
-    fn paint_icon(&self) -> Result<()> {
-        const UNIT: i32 = 1 << 16;
+    fn paint_icon(&mut self) -> Result<()> {
         let geometry = self.conn.get_geometry(self.icon)?.reply()?;
-        let [image_width, image_height] = self.icon_size.map(i32::from);
-        let _transform = self.conn.render_set_picture_transform(
-            self.source_picture,
-            Transform {
-                matrix11: image_width * UNIT / i32::from(geometry.width),
-                matrix22: image_height * UNIT / i32::from(geometry.height),
-                matrix33: UNIT,
-                matrix12: 0,
-                matrix13: 0,
-                matrix21: 0,
-                matrix23: 0,
-                matrix31: 0,
-                matrix32: 0,
-            },
-        )?;
+        let edge = geometry.width.min(geometry.height);
+        let picture = match self.source {
+            Some((picture, fitted)) if fitted == (edge, self.lamp) => picture,
+            stale => {
+                if let Some((picture, _)) = stale {
+                    self.conn.render_free_picture(picture)?.check()?;
+                }
+                let face = self
+                    .lit
+                    .as_ref()
+                    .filter(|_| self.lamp)
+                    .unwrap_or(&self.resting);
+                let picture = forge_source(&self.conn, self.screen, face.fit(edge), edge)?;
+                self.source = Some((picture, (edge, self.lamp)));
+                picture
+            }
+        };
         let _cleared = self.conn.clear_area(false, self.icon, 0, 0, 0, 0)?;
         let _painted = self.conn.render_composite(
             PictOp::OVER,
-            self.source_picture,
+            picture,
             NONE,
             self.icon_picture,
             0,
             0,
             0,
             0,
-            0,
-            0,
-            geometry.width,
-            geometry.height,
+            i16::try_from((geometry.width - edge) / 2)?,
+            i16::try_from((geometry.height - edge) / 2)?,
+            edge,
+            edge,
         )?;
         self.conn.flush().context("paint tray icon")
     }
@@ -613,23 +638,13 @@ fn forge_menu(
     Ok((menu, menu_gc, menu_width, quit_label))
 }
 
-fn forge_pictures(
-    conn: &RustConnection,
-    screen: usize,
-    icon: Window,
-    image: TrayImage,
-) -> Result<(Picture, Picture)> {
-    let Screen {
-        root,
-        root_visual: visual,
-        ..
-    } = conn.setup().roots[screen];
+/// The picture the tray window is painted through.
+fn forge_target(conn: &RustConnection, screen: usize, icon: Window) -> Result<Picture> {
+    let visual = conn.setup().roots[screen].root_visual;
     let formats = conn
         .render_query_pict_formats()?
         .reply()
         .context("read XRender picture formats")?;
-    let source_format =
-        argb32_format(&formats.formats).context("XRender server has no ARGB32 picture format")?;
     let icon_format = formats.screens[screen]
         .depths
         .iter()
@@ -637,15 +652,29 @@ fn forge_pictures(
         .find(|entry| entry.visual == visual)
         .context("XRender server has no tray window picture format")?
         .format;
+    let icon_picture = conn.generate_id()?;
+    conn.render_create_picture(icon_picture, icon, icon_format, &CreatePictureAux::new())?
+        .check()?;
+    Ok(icon_picture)
+}
+
+/// A fitted face, `edge` pixels square in straight RGBA, as a picture to paint from.
+fn forge_source(conn: &RustConnection, screen: usize, rgba: Vec<u8>, edge: u16) -> Result<Picture> {
+    let root = conn.setup().roots[screen].root;
+    let formats = conn
+        .render_query_pict_formats()?
+        .reply()
+        .context("read XRender picture formats")?;
+    let source_format =
+        argb32_format(&formats.formats).context("XRender server has no ARGB32 picture format")?;
     let source_pixmap = conn.generate_id()?;
     let source_gc = conn.generate_id()?;
     let source_picture = conn.generate_id()?;
-    let icon_picture = conn.generate_id()?;
-    conn.create_pixmap(32, source_pixmap, root, image.width, image.height)?
+    conn.create_pixmap(32, source_pixmap, root, edge, edge)?
         .check()?;
     conn.create_gc(source_gc, source_pixmap, &CreateGCAux::new())?
         .check()?;
-    let mut premultiplied = image.rgba;
+    let mut premultiplied = rgba;
     for [red, green, blue, alpha] in premultiplied.as_chunks_mut::<4>().0 {
         for channel in [red, green, blue] {
             let product = u16::from(*channel) * u16::from(*alpha);
@@ -660,8 +689,8 @@ fn forge_pictures(
         ImageFormat::Z_PIXMAP,
         source_pixmap,
         source_gc,
-        image.width,
-        image.height,
+        edge,
+        edge,
         0,
         0,
         0,
@@ -677,12 +706,10 @@ fn forge_pictures(
         &CreatePictureAux::new(),
     )?
     .check()?;
-    conn.render_create_picture(icon_picture, icon, icon_format, &CreatePictureAux::new())?
-        .check()?;
     conn.free_gc(source_gc)?.check()?;
     conn.free_pixmap(source_pixmap)?.check()?;
 
-    Ok((source_picture, icon_picture))
+    Ok(source_picture)
 }
 
 fn intern(conn: &RustConnection, name: &str) -> Result<Atom> {
@@ -731,6 +758,13 @@ impl Tray {
             available,
             worker: Some((wake, thread)),
         })
+    }
+
+    pub(super) fn set_lamp(&self, lit: bool) -> Result<()> {
+        let (wake, _) = self.worker.as_ref().context("the X11 tray has ended")?;
+        (&*wake)
+            .write_all(&[u8::from(lit)])
+            .context("tell the X11 tray of its lamp")
     }
 
     pub(super) fn available(&self) -> bool {

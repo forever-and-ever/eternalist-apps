@@ -76,6 +76,12 @@ requests to its native host hooks through `NativeWake`. Close-to-tray policy
 must consult current tray availability as well as host concealment support.
 Dropping the registration retires the native entry and its event source.
 
+The tray derives no imagery. The product draws each `TrayFace` by hand under
+the rules that type states, and the tray only checks the few a rule can
+settle and fits a master to the panel it finds: the icon window's edge on
+X11, the small-icon metric on Windows, and 36 pixels for the 18 points of the
+macOS menu bar.
+
 On X11, XEmbed preserves primary activation that AppIndicator does not
 report. The event worker blocks on X11 and a shutdown socket; XFixes
 ownership notifications trigger docking without periodic polling. A

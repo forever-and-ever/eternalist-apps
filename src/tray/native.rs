@@ -1,4 +1,4 @@
-use super::{Signal, TraySpec};
+use super::{Signal, TrayFace, TraySpec};
 use anyhow::{Context as _, Result, ensure};
 use std::sync::{Arc, Mutex, Once};
 use tray_icon::{
@@ -18,13 +18,18 @@ struct Dispatch {
 static CURRENT: Mutex<Option<Dispatch>> = Mutex::new(None);
 static HANDLERS: Once = Once::new();
 
-pub(super) struct Tray(TrayIcon);
+pub(super) struct Tray {
+    icon: TrayIcon,
+    resting: TrayFace,
+    lit: Option<TrayFace>,
+}
 
 impl Tray {
     pub(super) fn raise(
         TraySpec {
             product,
-            image,
+            resting,
+            lit,
             reveal_label,
             quit_label,
         }: TraySpec,
@@ -66,11 +71,9 @@ impl Tray {
         let quit = MenuItem::new(quit_label, true, None);
         menu.append_items(&[&reveal, &quit])
             .context("build tray menu")?;
-        let icon = Icon::from_rgba(image.rgba, image.width.into(), image.height.into())
-            .context("forge tray icon")?;
         let builder = TrayIconBuilder::new()
             .with_tooltip(product.name())
-            .with_icon(icon)
+            .with_icon(forge(&resting)?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false);
         #[cfg(target_os = "macos")]
@@ -85,14 +88,21 @@ impl Tray {
             quit: quit.id().clone(),
             emit: Arc::new(emit),
         });
-        Ok(Self(icon))
+        Ok(Self { icon, resting, lit })
+    }
+
+    pub(super) fn set_lamp(&self, lit: bool) -> Result<()> {
+        let face = self.lit.as_ref().filter(|_| lit).unwrap_or(&self.resting);
+        self.icon
+            .set_icon(Some(forge(face)?))
+            .context("replace tray icon")
     }
 
     pub(super) fn available(&self) -> bool {
         CURRENT.lock().is_ok_and(|current| {
             current
                 .as_ref()
-                .is_some_and(|live| &live.icon == self.0.id())
+                .is_some_and(|live| &live.icon == self.icon.id())
         })
     }
 }
@@ -105,6 +115,38 @@ impl Drop for Tray {
             drop(callback);
         }
     }
+}
+
+/// The face fitted to the edge the platform shows it at.
+fn forge(face: &TrayFace) -> Result<Icon> {
+    let edge = panel_edge()?;
+    Icon::from_rgba(face.fit(edge), edge.into(), edge.into()).context("forge tray icon")
+}
+
+/// The menu bar lays the image out 18 points high, at one or two pixels to
+/// the point; 36 pixels halve to 18 without blending unlike pixels.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows has to ask for its edge, and the two share a caller"
+)]
+fn panel_edge() -> Result<u16> {
+    Ok(36)
+}
+
+/// The notification area shows the small icon.
+#[cfg(target_os = "windows")]
+fn panel_edge() -> Result<u16> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    #[expect(
+        unsafe_code,
+        reason = "GetSystemMetrics takes no pointer and has no precondition"
+    )]
+    let edge = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    u16::try_from(edge)
+        .ok()
+        .filter(|&edge| edge > 0)
+        .context("read the small icon metric")
 }
 
 fn poisoned() -> anyhow::Error {

@@ -43,6 +43,12 @@ still-local implementation metaphors remain with their applications.
   window that holds it; a command-line writer uses only the lease.
 - **Tray**: optional desktop presence separate from the host window. A tray
   entry can request reveal or quit; the application owns both consequences.
+- **Tray Face**: one state of a tray entry, drawn by hand by the product as a
+  square master at 16 and at 24 pixels. The tray shows a master in whole
+  multiples, centred on the panel, and never resamples it.
+- **Tray Lamp**: the tray entry's one announcement. Resting, it shows the
+  resting face; lit, the lit face, which is the same drawing cut through a
+  plate of caution enamel that fills the square.
 - **Settled Scribe**: the sequenced background-write boundary for a latest-wins
   durable projection after a finite settlement interval.
 
