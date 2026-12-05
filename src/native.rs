@@ -243,6 +243,13 @@ pub trait NativeApp {
         false
     }
 
+    /// Absorb what an application-owned worker announced through
+    /// [`NativeWake::wake`], on the event-loop thread and without creating a
+    /// frame. The host calls this for every wake, even while the window is
+    /// concealed, so a product can keep its tray entry honest about news the
+    /// window is not showing. This callback must remain small and nonblocking.
+    fn woken(&mut self) {}
+
     /// Return the next application-service deadline, independent of rendering.
     ///
     /// Use this for semantic clocks such as retries, publication surveys, and
@@ -1262,6 +1269,9 @@ impl<A: NativeApp> ApplicationHandler<Spark> for Shell<A> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Spark) {
+        if matches!(event, Spark::Wake) {
+            self.app.woken();
+        }
         let reveal = self.app.take_reveal_request();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let activation = if let Spark::Activate(request) = &event {
